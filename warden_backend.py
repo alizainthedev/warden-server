@@ -33,7 +33,7 @@ from pydantic import BaseModel
 
 DB_PATH = os.environ.get("WARDEN_DB", "warden.db")
 HEARTBEAT_TIMEOUT_SEC = 60
-ALERT_COOLDOWN_SEC = 600  # 10 minutes
+ALERT_COOLDOWN_SEC = 120  # 2 minutes
 PKT = timezone(timedelta(hours=5))  # Asia/Karachi UTC+5
 
 

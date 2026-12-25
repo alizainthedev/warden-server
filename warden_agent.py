@@ -16,6 +16,7 @@ Run:
 
 import atexit
 import os
+import re
 import signal
 import sys
 import threading
@@ -38,14 +39,40 @@ except ImportError:
 SERVER_URL = (os.environ.get("WARDEN_SERVER_URL") or os.environ.get("WARDEN_SERVER") or "http://localhost:8000").rstrip("/")
 DEVICE_KEY = os.environ.get("WARDEN_DEVICE_KEY", "REPLACE_WITH_DEVICE_KEY")
 HEARTBEAT_SEC = 20
-POLL_SEC = 3
-LOCAL_FLAG_COOLDOWN_SEC = 300  # 5 minutes locally (server also enforces 10m)
-FLAG_PERSIST_SEC = 15  # Must stay open 15s before flagging
+POLL_SEC = 1
+WINDOW_PUSH_COOLDOWN_SEC = 1.0  # Instant window-switch update (min 1s gap)
+LOCAL_FLAG_COOLDOWN_SEC = 60  # 1 minute per site/keyword locally
+FLAG_PERSIST_SEC = 3  # Flag after 3s on a suspicious window
 
-# Plain rule lists (keep synced with server later)
+# Comprehensive suspicious / distracting / bypass rule lists
 SOCIAL_KEYWORDS = [
-    "instagram", "tiktok", "snapchat", "youtube shorts", "/shorts/",
-    "reels", "facebook", "twitter", "x.com", "reddit", "netflix",
+    # Short-form & social media
+    "youtube shorts", "/shorts/", "#shorts", "#short", "shorts", "reels",
+    "instagram", "tiktok", "snapchat", "facebook", "fb.com", "twitter",
+    "x.com", "reddit", "pinterest", "threads", "tumblr", "quora",
+    "discord", "telegram", "whatsapp", "twitch", "kick.com",
+    "omegle", "ometv", "monkey.app",
+    # Streaming, anime, movies & piracy
+    "netflix", "prime video", "amazon prime", "disney+", "hotstar",
+    "hulu", "hbo max", "crunchyroll", "aniwatch", "hianime", "9anime",
+    "fmovies", "123movies", "soap2day", "putlocker", "yts.", "1337x",
+    "pirate bay", "thepiratebay", "qbittorrent", "utorrent", "bittorrent",
+    "torrent", "stremio", "popcorntime", "dailymotion", "spotify",
+    "soundcloud", "full movie", "official music video", "episode",
+    "prank", "roast", "vlog", "reaction", "trailer", "meme", "funny video",
+    # Gaming sites & emulators
+    "poki", "crazygames", "roblox", "minecraft", "miniclip",
+    "coolmathgames", "chess.com", "lichess", "valorant", "fortnite",
+    "pubg", "free fire", "call of duty", "gta", "epic games",
+    "bluestacks", "ldplayer", "noxplayer", "gameloop",
+    # Adult / NSFW
+    "pornhub", "xvideos", "xnxx", "xhamster", "redtube", "onlyfans",
+    "chaturbate", "stripchat", "bongacams", "rule34", "nhentai",
+    "hentai", "nsfw", "18+", "xxx",
+    # VPN / Proxy / Bypass tools
+    "protonvpn", "nordvpn", "windscribe", "psiphon", "tor browser",
+    "ultrasurf", "hotspot shield", "tunnelbear", "mullvad", "expressvpn",
+    "surfshark", "croxyproxy", "proxysite", "hidemyass", " vpn",
 ]
 MEDIA_PLAYERS = {
     "vlc.exe", "potplayermini64.exe", "potplayer.exe", "mpc-hc64.exe",
@@ -54,6 +81,15 @@ MEDIA_PLAYERS = {
 GAME_EXES = {
     "steam.exe", "epicgameslauncher.exe", "riotclientservices.exe",
     "valorant.exe", "cs2.exe", "gta5.exe", "minecraft.exe", "robloxplayerbeta.exe",
+    "bluestacks.exe", "hd-player.exe", "ldplayer.exe", "dnplayer.exe",
+    "gameloop.exe", "nox.exe",
+}
+SUSPICIOUS_EXES = {
+    "discord.exe", "telegram.exe", "whatsapp.exe",
+    "qbittorrent.exe", "utorrent.exe", "bittorrent.exe",
+    "tor.exe", "protonvpn.exe", "nordvpn.exe", "windscribe.exe",
+    "psiphon3.exe", "expressvpn.exe", "surfshark.exe", "mullvad-vpn.exe",
+    "hotspotshield.exe", "tunnelbear.exe",
 }
 PROJECT_EXES = {
     "code.exe", "pycharm64.exe", "idea64.exe", "devenv.exe",
@@ -61,6 +97,7 @@ PROJECT_EXES = {
 }
 
 HEADERS = {"X-Device-Key": DEVICE_KEY, "Content-Type": "application/json"}
+SESSION = requests.Session()
 _shutdown_sent = False
 _stop_event = threading.Event()
 _current_mode = "ACADEMIC_ONLY"
@@ -140,10 +177,19 @@ def evaluate_rule(proc_name: str, title: str, is_fullscreen: bool, mode: str) ->
     if low_proc in GAME_EXES:
         return ("offline_media", "Game detected", f"{proc_name} — {title or 'running'}")
 
-    # Social media / Shorts keywords in window title
+    # Suspicious desktop apps (chat, torrents, VPN/bypass)
+    if low_proc in SUSPICIOUS_EXES:
+        return ("misuse", f"Suspicious app: {proc_name}", f"{proc_name} open — {title[:120] or 'running'}")
+
+    # Social media, Shorts, streaming, gaming, NSFW & VPN/proxy keywords
     for kw in SOCIAL_KEYWORDS:
-        if kw in low_title:
-            return ("misuse", "Social / entertainment detected", f"Matched '{kw}' in {title[:120]}")
+        matched = False
+        if kw in ("shorts", "reels", "meme", "vlog", "roast", "prank", "gta", "xxx", "nsfw"):
+            matched = bool(re.search(rf"\b{re.escape(kw)}\b", low_title))
+        else:
+            matched = kw in low_title
+        if matched:
+            return ("misuse", f"Suspicious site: {kw.strip()}", f"Matched '{kw.strip()}' in {title[:140]}")
 
     # Local video filename patterns
     for ext in (".mp4", ".mkv", ".avi", ".mov"):
@@ -172,7 +218,7 @@ def send_power_event(event_type: str = "SHUTTING_DOWN") -> None:
         return
     _shutdown_sent = True
     try:
-        requests.post(
+        SESSION.post(
             f"{SERVER_URL}/api/agent/power-event",
             json={"event": event_type},
             headers=HEADERS,
@@ -185,7 +231,7 @@ def send_power_event(event_type: str = "SHUTTING_DOWN") -> None:
 def send_heartbeat(proc_name: str, title: str) -> None:
     global _current_mode
     try:
-        resp = requests.post(
+        resp = SESSION.post(
             f"{SERVER_URL}/api/agent/heartbeat",
             json={"process_name": proc_name, "active_window": title},
             headers=HEADERS,
@@ -203,14 +249,15 @@ def send_heartbeat(proc_name: str, title: str) -> None:
 
 def send_flag(flag_type: str, flag_title: str, detail: str) -> None:
     try:
-        requests.post(
+        resp = SESSION.post(
             f"{SERVER_URL}/api/agent/flag",
             json={"type": flag_type, "title": flag_title, "detail": detail},
             headers=HEADERS,
             timeout=5,
         )
-    except Exception:
-        pass
+        _log(f"FLAG {resp.status_code} type={flag_type} title={flag_title!r}")
+    except Exception as exc:
+        _log(f"FLAG ERROR {type(exc).__name__}: {exc}")
 
 
 def _handle_signal(_sig, _frame) -> None:
@@ -247,6 +294,7 @@ def main() -> None:
     SERVER_URL = (os.environ.get("WARDEN_SERVER_URL") or os.environ.get("WARDEN_SERVER") or SERVER_URL).rstrip("/")
     DEVICE_KEY = os.environ.get("WARDEN_DEVICE_KEY", DEVICE_KEY)
     HEADERS = {"X-Device-Key": DEVICE_KEY, "Content-Type": "application/json"}
+    SESSION.headers.update(HEADERS)
     if DEVICE_KEY == "REPLACE_WITH_DEVICE_KEY":
         print("[Warden] WARNING: Set WARDEN_DEVICE_KEY to your enrolled laptop's API key.")
 
@@ -267,7 +315,7 @@ def main() -> None:
         cur_win = (proc_name, title[:80])
 
         # Fast update on window switch (min 3s gap) OR 20-second keepalive heartbeat
-        win_changed = cur_win != last_sent_win and (now - last_hb >= 3)
+        win_changed = cur_win != last_sent_win and (now - last_hb >= WINDOW_PUSH_COOLDOWN_SEC)
         if win_changed or (now - last_hb >= HEARTBEAT_SEC):
             send_heartbeat(proc_name, title)
             last_hb = now

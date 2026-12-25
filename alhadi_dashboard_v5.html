@@ -1218,7 +1218,7 @@
         applyUserUI();
         await loadAll(false);
         clearInterval(state.pollInt);
-        state.pollInt = setInterval(() => { if (!document.hidden) loadAll(false); }, 4000);
+        state.pollInt = setInterval(loadLive, 2000);
         toast(`Signed in as ${state.user.display_name}`);
       } catch (err) {
         errEl.textContent = "Could not reach Warden server.";
@@ -1232,6 +1232,33 @@
     async function doLogout() {
       try { if (state.token) await api("/api/logout", { method: "POST" }); } catch (_) {}
       clearSession("");
+    }
+
+    let _liveBusy = false;
+    async function loadLive() {
+      if (!state.token || _liveBusy || document.hidden) return;
+      _liveBusy = true;
+      try {
+        const [ovR, alR, dvR] = await Promise.all([
+          api("/api/overview"),
+          api("/api/alerts?type=all"),
+          api("/api/devices")
+        ]);
+        state.overview = await ovR.json();
+        state.alerts = await alR.json();
+        state.devices = await dvR.json();
+        const pt = state.overview.prayer_times;
+        const mb = document.getElementById("modeBadge");
+        if (mb) mb.innerHTML = `<span class="mode-sq"></span>${esc(prettyMode(state.overview.mode))}`;
+        if (pt) {
+          const el = document.getElementById("prayerSyncText");
+          if (el) el.innerHTML = `Karachi Shia Sync &mdash; Fajr <code>${esc(pt.fajr_12)}</code> &middot; Maghrib <code>${esc(pt.maghrib_12)}</code> &middot; ${esc(prettyMode(state.overview.mode))}`;
+        }
+        renderAll();
+      } catch (_) {
+      } finally {
+        _liveBusy = false;
+      }
     }
 
     async function loadAll(showToast = false) {
@@ -1595,7 +1622,7 @@ ${data.device_key}`);
         hideLogin();
         applyUserUI();
         await loadAll(false);
-        state.pollInt = setInterval(() => { if (!document.hidden) loadAll(false); }, 4000);
+        state.pollInt = setInterval(loadLive, 2000);
       } catch (_) {
         showLogin("");
       }
