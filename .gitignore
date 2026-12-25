@@ -1,0 +1,20 @@
+# Local database & runtime state (NEVER commit!)
+*.db
+*.db-journal
+*.lock
+server.log
+.env
+
+# Private student/user CSV rosters (NEVER commit real names!)
+warden_students*.csv
+warden_1st_year*.csv
+warden_2nd_year*.csv
+
+# Python / PyInstaller build artifacts
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+.venv/
+venv/
