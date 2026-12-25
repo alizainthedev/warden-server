@@ -1,20 +1,41 @@
-# Local database & runtime state (NEVER commit!)
-*.db
-*.db-journal
-*.lock
-server.log
+# Environment variables and secrets
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+credentials/
 
-# Private student/user CSV rosters (NEVER commit real names!)
+# Databases and runtime data
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+server.log
+logs/
+
+# Private student and user data
 warden_students*.csv
 warden_1st_year*.csv
 warden_2nd_year*.csv
+private_data/
+private_rosters/
 
-# Python / PyInstaller build artifacts
+# Python
 __pycache__/
 *.py[cod]
+.venv/
+venv/
+ENV/
+
+# PyInstaller and build artifacts
 build/
 dist/
 *.spec
-.venv/
-venv/
+
+# Editor and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
