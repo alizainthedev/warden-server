@@ -143,13 +143,154 @@ def get_current_mode(dt: Optional[datetime] = None) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Database Layer
+# Dual-Mode Database Layer (Supabase Postgres via DATABASE_URL, else SQLite)
 # ---------------------------------------------------------------------------
-def get_db() -> sqlite3.Connection:
+DATABASE_URL = (os.environ.get("DATABASE_URL") or "").strip()
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+USE_POSTGRES = bool(DATABASE_URL)
+
+if USE_POSTGRES:
+    import psycopg2
+    import psycopg2.extras
+    DB_INTEGRITY_ERRORS = (sqlite3.IntegrityError, psycopg2.IntegrityError)
+else:
+    DB_INTEGRITY_ERRORS = (sqlite3.IntegrityError,)
+
+
+DISCORD_WEBHOOK_URL = (os.environ.get("DISCORD_WEBHOOK_URL") or "").strip()
+
+
+def send_discord_alert(alert_type: str, title: str, detail: str, mode: str, device_label: str = "") -> None:
+    """Fire-and-forget Discord webhook alert (free, no VPN needed in Pakistan)."""
+    if not DISCORD_WEBHOOK_URL:
+        return
+    import threading
+    def _post():
+        try:
+            import requests as _req
+            color = 0xEF4444 if alert_type == "tamper" else 0xF59E0B
+            pretty = {"tamper": "Tamper / Stopped", "misuse": "Suspicious Activity", "offline_media": "Offline Media / Game"}.get(alert_type, alert_type)
+            payload = {
+                "embeds": [{
+                    "title": f"Warden Alert: {title}",
+                    "description": f"**Student:** {device_label or 'Unknown'}\n**Type:** {pretty}\n**Mode:** {mode}\n**Detail:** {detail[:300]}",
+                    "color": color,
+                }]
+            }
+            _req.post(DISCORD_WEBHOOK_URL, json=payload, timeout=5)
+        except Exception:
+            pass
+    threading.Thread(target=_post, daemon=True).start()
+
+
+class _PgRow(dict):
+    """Row wrapper supporting both row['col'], row[0], and dict(row)."""
+    def __init__(self, cols, vals):
+        super().__init__(zip(cols, vals))
+        self._vals = tuple(vals)
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._vals[key]
+        return super().__getitem__(key)
+
+
+class _PgCursor:
+    def __init__(self, cur):
+        self._cur = cur
+        self.lastrowid = None
+
+    def _wrap(self, row):
+        if row is None:
+            return None
+        cols = [d[0] for d in self._cur.description]
+        return _PgRow(cols, row)
+
+    def fetchone(self):
+        return self._wrap(self._cur.fetchone())
+
+    def fetchall(self):
+        rows = self._cur.fetchall()
+        if not rows or not self._cur.description:
+            return []
+        cols = [d[0] for d in self._cur.description]
+        return [_PgRow(cols, r) for r in rows]
+
+
+class _PgConn:
+    def __init__(self, raw):
+        self._raw = raw
+
+    def _translate(self, sql: str) -> str:
+        return sql.replace("?", "%s")
+
+    def execute(self, sql: str, params=()):
+        cur = self._raw.cursor()
+        sql_t = self._translate(sql)
+        cur.execute(sql_t, params)
+        return _PgCursor(cur)
+
+    def insert_get_id(self, sql: str, params=()) -> int:
+        sql_t = self._translate(sql).rstrip().rstrip(";") + " RETURNING id"
+        cur = self._raw.cursor()
+        cur.execute(sql_t, params)
+        return int(cur.fetchone()[0])
+
+    def executemany(self, sql: str, seq):
+        cur = self._raw.cursor()
+        cur.executemany(self._translate(sql), seq)
+        return _PgCursor(cur)
+
+    def executescript(self, script: str):
+        cur = self._raw.cursor()
+        pg_script = script.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+        for stmt in pg_script.split(";"):
+            s = stmt.strip()
+            if s:
+                cur.execute(s)
+
+    def commit(self):
+        self._raw.commit()
+
+    def close(self):
+        self._raw.close()
+
+
+class _SqliteConn:
+    def __init__(self, raw):
+        self._raw = raw
+
+    def execute(self, sql: str, params=()):
+        return self._raw.execute(sql, params)
+
+    def insert_get_id(self, sql: str, params=()) -> int:
+        return int(self._raw.execute(sql, params).lastrowid)
+
+    def executemany(self, sql: str, seq):
+        return self._raw.executemany(sql, seq)
+
+    def executescript(self, script: str):
+        return self._raw.executescript(script)
+
+    def commit(self):
+        self._raw.commit()
+
+    def close(self):
+        self._raw.close()
+
+
+def get_db():
+    if USE_POSTGRES:
+        kwargs = {}
+        if "sslmode=" not in DATABASE_URL and "localhost" not in DATABASE_URL and "127.0.0.1" not in DATABASE_URL:
+            kwargs["sslmode"] = "require"
+        raw = psycopg2.connect(DATABASE_URL, **kwargs)
+        return _PgConn(raw)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
-    return conn
+    return _SqliteConn(conn)
 
 
 def init_db() -> None:
@@ -242,17 +383,17 @@ def init_db() -> None:
         now = now_utc_iso()
         conn.execute(
             "INSERT INTO users (username, password_hash, role, display_name, created_at) VALUES (?, ?, ?, ?, ?)",
-            ("admin", hash_password("warden-admin-123"), "admin", "Admin (Owner)", now),
+            ("admin", hash_password(os.environ.get("WARDEN_ADMIN_PASSWORD", "warden-admin-123")), "admin", "Admin (Owner)", now),
         )
         conn.execute(
             "INSERT INTO users (username, password_hash, role, display_name, created_at) VALUES (?, ?, ?, ?, ?)",
-            ("council", hash_password("warden-council-123"), "council", "Council / Warden", now),
+            ("council", hash_password(os.environ.get("WARDEN_COUNCIL_PASSWORD", "warden-council-123")), "council", "Council / Warden", now),
         )
 
     # Seed starter rules if empty
     if conn.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 0:
         starter_rules = [
-            ("Social & Shorts", "instagram.com, tiktok.com, snapchat.com, youtube.com/shorts/", "Flag + Telegram"),
+            ("Social & Shorts", "instagram.com, tiktok.com, snapchat.com, youtube.com/shorts/", "Flag + Discord"),
             ("Offline Players", "vlc.exe, PotPlayerMini64.exe, mpc-hc64.exe, Video.UI.exe", "Flag for check"),
             ("Games", "steam.exe, EpicGamesLauncher.exe, RiotClient", "Flag + GPU heuristic"),
             ("Renamed Media", "fullscreen + audio + low input", "Heuristic flag"),
@@ -289,17 +430,18 @@ def init_db() -> None:
             )
 
     # Safe migration for existing warden.db files
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(devices)").fetchall()}
-    if "subject_group" not in cols:
-        conn.execute("ALTER TABLE devices ADD COLUMN subject_group TEXT DEFAULT ''")
-    if "claimed" not in cols:
-        conn.execute("ALTER TABLE devices ADD COLUMN claimed INTEGER NOT NULL DEFAULT 0")
+    if not USE_POSTGRES:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(devices)").fetchall()}
+        if "subject_group" not in cols:
+            conn.execute("ALTER TABLE devices ADD COLUMN subject_group TEXT DEFAULT ''")
+        if "claimed" not in cols:
+            conn.execute("ALTER TABLE devices ADD COLUMN claimed INTEGER NOT NULL DEFAULT 0")
 
     conn.commit()
     conn.close()
 
 
-def write_audit(conn: sqlite3.Connection, actor: str, event: str, target: str, note: str) -> None:
+def write_audit(conn, actor: str, event: str, target: str, note: str) -> None:
     conn.execute(
         "INSERT INTO audit_log (time_str, actor, event, target, note, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         (format_12h_pkt(), actor, event, target, note, now_utc_iso()),
@@ -307,7 +449,7 @@ def write_audit(conn: sqlite3.Connection, actor: str, event: str, target: str, n
 
 
 def create_alert_with_cooldown(
-    conn: sqlite3.Connection,
+    conn,
     device_id: int,
     alert_type: str,
     title: str,
@@ -328,6 +470,9 @@ def create_alert_with_cooldown(
            VALUES (?, ?, ?, ?, ?, 'open', ?, ?)""",
         (device_id, alert_type, title, detail, mode, time.time(), format_12h_pkt()),
     )
+    dev_row = conn.execute("SELECT name, room FROM devices WHERE id = ?", (device_id,)).fetchone()
+    label = f"{dev_row['name']} ({dev_row['room']})" if dev_row else f"Device #{device_id}"
+    send_discord_alert(alert_type, title, detail, mode, label)
     return True
 
 
@@ -669,39 +814,52 @@ def create_device(req: DeviceCreateReq, admin: dict = Depends(require_admin)):
 
 @app.post("/api/devices/import-csv")
 async def import_devices_csv(file: UploadFile = File(...), admin: dict = Depends(require_admin)):
-    """Expected columns: name,room,roll_no,os,laptop_model,mac_address,phone"""
+    """Accepts either simple single-column CSV (name) OR full columns (name,room,roll_no,os,laptop_model,mac_address,phone)."""
     raw = (await file.read()).decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(raw))
     conn = get_db()
+    existing_names = {r["name"].strip().lower() for r in conn.execute("SELECT name FROM devices").fetchall()}
     imported = []
     skipped = []
+    seq = conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0]
     for row in reader:
-        name = (row.get("name") or "").strip()
-        room = (row.get("room") or "").strip()
-        roll_no = (row.get("roll_no") or "").strip()
-        os_name = (row.get("os") or "Windows").strip()
-        if not name or not room or not roll_no or os_name not in ("Windows", "ChromeOS"):
-            skipped.append(roll_no or name or "empty-row")
+        # Normalize keys case-insensitively
+        nrow = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+        name = nrow.get("name") or ""
+        if not name:
+            skipped.append("empty-row")
             continue
+        if name.lower() in existing_names:
+            skipped.append(name)
+            continue
+        seq += 1
+        room = nrow.get("room") or nrow.get("year") or "Hostel"
+        roll_no = nrow.get("roll_no") or f"WDN-{seq:03d}"
+        os_name = nrow.get("os") or "Windows"
+        if os_name not in ("Windows", "ChromeOS"):
+            os_name = "Windows"
         raw_key = f"wdn_{secrets.token_urlsafe(24)}"
         try:
             conn.execute(
                 """INSERT INTO devices
-                   (name, room, roll_no, os, laptop_model, mac_address, phone, api_key_hash, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (name, room, roll_no, os, laptop_model, mac_address, phone, subject_group, claimed, api_key_hash, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     name, room, roll_no, os_name,
-                    (row.get("laptop_model") or "").strip(),
-                    (row.get("mac_address") or "").strip(),
-                    (row.get("phone") or "").strip(),
+                    nrow.get("laptop_model", ""),
+                    nrow.get("mac_address", ""),
+                    nrow.get("phone", ""),
+                    nrow.get("subject_group", ""),
+                    0,
                     hash_secret(raw_key),
                     now_utc_iso(),
                 ),
             )
+            existing_names.add(name.lower())
             imported.append({"name": name, "roll_no": roll_no, "device_api_key": raw_key})
-        except sqlite3.IntegrityError:
+        except DB_INTEGRITY_ERRORS:
             skipped.append(roll_no)
-    write_audit(conn, admin["display_name"], "CSV_IMPORT", f"{len(imported)} devices", f"Skipped: {len(skipped)}")
+    write_audit(conn, admin["display_name"], "CSV_IMPORT", f"{len(imported)} students", f"Skipped: {len(skipped)}")
     conn.commit()
     conn.close()
     return {"imported_count": len(imported), "skipped": skipped, "devices": imported}
