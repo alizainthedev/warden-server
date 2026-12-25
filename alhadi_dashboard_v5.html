@@ -906,7 +906,7 @@
               <button class="sub-tab" data-filter="misuse">Misuse</button>
             </div>
             <div style="padding-bottom:6px;">
-              <button class="btn" onclick="loadAll(true)">Refresh</button>
+              <span id="liveDot" style="font-size:11px; color:#4ade80; margin-right:8px; font-family:var(--mono, monospace);">&#9679; Live</span><button class="btn" onclick="loadAll(true)">Refresh</button>
             </div>
           </div>
 
@@ -1218,7 +1218,7 @@
         applyUserUI();
         await loadAll(false);
         clearInterval(state.pollInt);
-        state.pollInt = setInterval(() => loadAll(false), 10000);
+        state.pollInt = setInterval(() => { if (!document.hidden) loadAll(false); }, 4000);
         toast(`Signed in as ${state.user.display_name}`);
       } catch (err) {
         errEl.textContent = "Could not reach Warden server.";
@@ -1595,7 +1595,7 @@ ${data.device_key}`);
         hideLogin();
         applyUserUI();
         await loadAll(false);
-        state.pollInt = setInterval(() => loadAll(false), 10000);
+        state.pollInt = setInterval(() => { if (!document.hidden) loadAll(false); }, 4000);
       } catch (_) {
         showLogin("");
       }

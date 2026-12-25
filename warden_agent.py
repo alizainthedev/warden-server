@@ -258,16 +258,20 @@ def main() -> None:
     _log(f"Agent started -> {SERVER_URL} (key_len={len(DEVICE_KEY)}, Windows={IS_WINDOWS})")
     print(f"[Warden] Agent started -> {SERVER_URL} (Windows={IS_WINDOWS})")
     last_hb = 0.0
+    last_sent_win = ("", "")
     psutil.cpu_percent(interval=None)  # prime CPU counter
 
     while not _stop_event.is_set():
         now = time.time()
         proc_name, title, is_fullscreen = get_active_window_info()
+        cur_win = (proc_name, title[:80])
 
-        # 20-second heartbeat
-        if now - last_hb >= HEARTBEAT_SEC:
+        # Fast update on window switch (min 3s gap) OR 20-second keepalive heartbeat
+        win_changed = cur_win != last_sent_win and (now - last_hb >= 3)
+        if win_changed or (now - last_hb >= HEARTBEAT_SEC):
             send_heartbeat(proc_name, title)
             last_hb = now
+            last_sent_win = cur_win
 
         # Check local rules & persistence timer
         hit = evaluate_rule(proc_name, title, is_fullscreen, _current_mode)
