@@ -68,6 +68,22 @@ _last_sent_flags: dict[str, float] = {}
 _pending_flag: Optional[tuple[str, str, float]] = None  # (key, title, first_seen_ts)
 
 
+AGENT_LOG = os.path.join(
+    os.environ.get("PROGRAMDATA", os.path.expanduser("~")) if os.name == "nt" else os.path.expanduser("~"),
+    "Warden",
+    "agent.log",
+)
+
+
+def _log(msg: str) -> None:
+    try:
+        os.makedirs(os.path.dirname(AGENT_LOG), exist_ok=True)
+        with open(AGENT_LOG, "a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%Y-%m-%d %I:%M:%S %p')}] {msg}\n")
+    except Exception:
+        pass
+
+
 def get_active_window_info() -> tuple[str, str, bool]:
     """Returns (process_name, window_title, is_fullscreen)."""
     if not IS_WINDOWS:
@@ -178,9 +194,11 @@ def send_heartbeat(proc_name: str, title: str) -> None:
         if resp.status_code == 200:
             data = resp.json()
             _current_mode = data.get("mode", _current_mode)
-    except Exception:
-        # Stay resilient offline; keep running and retry next interval
-        pass
+            _log(f"HB OK 200 mode={_current_mode} proc={proc_name!r}")
+        else:
+            _log(f"HB FAIL status={resp.status_code} body={resp.text[:160]}")
+    except Exception as exc:
+        _log(f"HB ERROR {type(exc).__name__}: {exc}")
 
 
 def send_flag(flag_type: str, flag_title: str, detail: str) -> None:
@@ -237,6 +255,7 @@ def main() -> None:
     atexit.register(lambda: send_power_event("SHUTTING_DOWN"))
     start_power_listener()
 
+    _log(f"Agent started -> {SERVER_URL} (key_len={len(DEVICE_KEY)}, Windows={IS_WINDOWS})")
     print(f"[Warden] Agent started -> {SERVER_URL} (Windows={IS_WINDOWS})")
     last_hb = 0.0
     psutil.cpu_percent(interval=None)  # prime CPU counter
