@@ -35,7 +35,7 @@ except ImportError:
     IS_WINDOWS = False
 
 
-SERVER_URL = os.environ.get("WARDEN_SERVER", "http://localhost:8000").rstrip("/")
+SERVER_URL = (os.environ.get("WARDEN_SERVER_URL") or os.environ.get("WARDEN_SERVER") or "http://localhost:8000").rstrip("/")
 DEVICE_KEY = os.environ.get("WARDEN_DEVICE_KEY", "REPLACE_WITH_DEVICE_KEY")
 HEARTBEAT_SEC = 20
 POLL_SEC = 3
@@ -225,7 +225,10 @@ def start_power_listener() -> None:
 
 
 def main() -> None:
-    global _pending_flag
+    global _pending_flag, SERVER_URL, DEVICE_KEY, HEADERS
+    SERVER_URL = (os.environ.get("WARDEN_SERVER_URL") or os.environ.get("WARDEN_SERVER") or SERVER_URL).rstrip("/")
+    DEVICE_KEY = os.environ.get("WARDEN_DEVICE_KEY", DEVICE_KEY)
+    HEADERS = {"X-Device-Key": DEVICE_KEY, "Content-Type": "application/json"}
     if DEVICE_KEY == "REPLACE_WITH_DEVICE_KEY":
         print("[Warden] WARNING: Set WARDEN_DEVICE_KEY to your enrolled laptop's API key.")
 
